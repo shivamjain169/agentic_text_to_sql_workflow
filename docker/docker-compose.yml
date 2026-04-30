@@ -1,0 +1,65 @@
+version: "3.9"
+
+services:
+  # ── PostgreSQL database ──────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: textsql-postgres
+    environment:
+      POSTGRES_DB: textsql_db
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d textsql_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Text-to-SQL API ───────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: textsql-api
+    ports:
+      - "8000:8000"
+    environment:
+      # App
+      DEBUG: "false"
+      # Database — read-only user created by init.sql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: textsql_db
+      DB_USER: readonly_user
+      DB_PASSWORD: readonly_password
+      DB_POOL_SIZE: 5
+      DB_MAX_OVERFLOW: 10
+      DB_QUERY_TIMEOUT: 30
+      # OpenAI — override with your real key via .env or environment
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-sk-placeholder}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
+      # Query safety
+      DEFAULT_QUERY_LIMIT: 100
+      MAX_QUERY_LIMIT: 1000
+      MAX_RETRIES: 2
+      # Cache
+      CACHE_TTL: 300
+      SCHEMA_CACHE_TTL: 600
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
