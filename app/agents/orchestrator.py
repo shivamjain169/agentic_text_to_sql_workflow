@@ -15,6 +15,7 @@ unit-testable without a live DB or LLM.
 """
 from __future__ import annotations
 
+import re
 import time
 from typing import List, Optional
 
@@ -43,6 +44,38 @@ from app.utils.cache import get_query_cache
 from app.utils.sanitizer import sanitize_user_input
 
 logger = structlog.get_logger(__name__)
+
+# Detects write/DDL intent in natural-language user queries before hitting the LLM.
+# Catches both SQL-style commands ("CREATE TABLE ...") and plain-English requests
+# ("create a new table", "add a column", "delete all records").
+_WRITE_INTENT_RE = re.compile(
+    r"""
+    (?:
+        # SQL DDL/DML verb at the very start of the query
+        ^\s*(?:create|drop|alter|truncate|rename)\b
+      | ^\s*insert\s+(?:into\s+)?\w
+      | ^\s*delete\s+(?:from\s+)?\w
+      | ^\s*update\s+\w+\s+set\b
+      |
+        # Natural-language write phrases anywhere in the query
+        \b(?:
+            create\s+(?:a\s+|an\s+|the\s+|new\s+)*(?:table|database|index|view|schema|column)
+          | drop\s+(?:a\s+|the\s+)*(?:table|database|index|view|schema|column)
+          | alter\s+(?:a\s+|the\s+)*(?:table|database|schema|column)
+          | add\s+(?:a\s+|an\s+|new\s+)*(?:table|column|index)
+          | remove\s+(?:a\s+|the\s+)*(?:table|column|index)
+          | insert\s+(?:a\s+|an\s+|new\s+)*(?:row|record|entry)
+          | delete\s+(?:a\s+|the\s+|all\s+)*(?:row|record|entry|table|data)
+        )
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE | re.MULTILINE,
+)
+
+_WRITE_INTENT_MESSAGE = (
+    "This system is read-only and only supports SELECT queries. "
+    "Requests to create, modify, or delete tables, columns, indexes, or data are not supported."
+)
 
 
 class AgentOrchestrator:
@@ -87,6 +120,16 @@ class AgentOrchestrator:
             return ResponseFormatter.format_error(
                 user_query=user_query,
                 error_message=str(exc),
+                attempts=[],
+                execution_time_ms=self._elapsed(start_ms),
+            )
+
+        # ── Write-intent guard (pre-LLM) ──────────────────────────────────────
+        if _WRITE_INTENT_RE.search(clean_query):
+            logger.warning("Write intent detected — rejecting before LLM call", query=clean_query[:80])
+            return ResponseFormatter.format_error(
+                user_query=clean_query,
+                error_message=_WRITE_INTENT_MESSAGE,
                 attempts=[],
                 execution_time_ms=self._elapsed(start_ms),
             )

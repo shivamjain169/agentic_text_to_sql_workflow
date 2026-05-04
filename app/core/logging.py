@@ -12,7 +12,6 @@ def setup_logging(debug: bool = False) -> None:
 
     shared_processors: list = [
         structlog.contextvars.merge_contextvars,
-        structlog.stdlib.add_logger_name,
         structlog.stdlib.add_log_level,
         structlog.processors.TimeStamper(fmt="iso"),
         structlog.processors.StackInfoRenderer(),
@@ -41,4 +40,4 @@ def setup_logging(debug: bool = False) -> None:
 
 
 def get_logger(name: str = __name__) -> structlog.BoundLogger:
-    return structlog.get_logger(name)
+    return structlog.get_logger().bind(logger=name)

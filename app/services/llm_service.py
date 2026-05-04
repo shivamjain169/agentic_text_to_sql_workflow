@@ -38,6 +38,14 @@ def _extract_sql(raw: str) -> str:
     Pull clean SQL from an LLM response that may contain Markdown fences,
     explanatory prose, or both.
     """
+    # LLM refused a write/DDL request per system prompt instructions
+    stripped = raw.strip()
+    if stripped.upper().startswith("REFUSED:"):
+        raise LLMParseError(
+            stripped[len("REFUSED:"):].strip() or "This system only supports read-only SELECT queries.",
+            raw_response=raw,
+        )
+
     # Try fenced code block first
     m = _SQL_BLOCK_RE.search(raw)
     if m:
@@ -82,15 +90,19 @@ class OpenAILLMService(BaseLLMService):
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
         cfg = settings or get_settings()
-        self._client = AsyncOpenAI(api_key=cfg.openai_api_key)
+        self._client = AsyncOpenAI(
+            api_key=cfg.openai_api_key,
+            base_url=cfg.openai_base_url or None,
+            max_retries=0,  # tenacity owns all retry logic; SDK retries cause 3× storm
+        )
         self._model = cfg.openai_model
         self._temperature = cfg.openai_temperature
         self._max_tokens = cfg.openai_max_tokens
 
     @retry(
         retry=retry_if_exception_type(RateLimitError),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=4, max=20),
+        stop=stop_after_attempt(2),          # 1 initial + 1 retry = 2 total attempts
+        wait=wait_exponential(multiplier=1, min=5, max=30),  # 5–30 s — suitable for per-minute rate limits
         reraise=True,
     )
     async def _chat(self, messages: List[dict], temperature: float | None = None) -> str:
@@ -102,10 +114,11 @@ class OpenAILLMService(BaseLLMService):
                 max_tokens=self._max_tokens,
             )
             return resp.choices[0].message.content or ""
-        except RateLimitError:
-            raise  # tenacity will retry
+        except RateLimitError as exc:
+            logger.warning("LLM rate-limited", model=self._model, error=str(exc)[:200])
+            raise  # tenacity will retry once after wait
         except (APIConnectionError, APIStatusError) as exc:
-            raise LLMError(f"OpenAI API error: {exc}") from exc
+            raise LLMError(f"LLM API error: {exc}") from exc
         except Exception as exc:
             raise LLMError(f"Unexpected LLM error: {exc}") from exc
 

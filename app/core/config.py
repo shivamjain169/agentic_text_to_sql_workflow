@@ -34,9 +34,10 @@ class Settings(BaseSettings):
     db_max_overflow: int = 10
     db_query_timeout: int = 30  # seconds
 
-    # ── OpenAI ─────────────────────────────────────────────────────────────────
-    openai_api_key: str = Field(default="", description="OpenAI API key")
-    openai_model: str = "gpt-4o"
+    # ── LLM (OpenAI-compatible; works with Gemini free API) ───────────────────
+    openai_api_key: str = Field(default="", description="API key (Gemini or OpenAI)")
+    openai_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    openai_model: str = "gemini-2.0-flash"
     openai_temperature: float = 0.0
     openai_max_tokens: int = 2048
 

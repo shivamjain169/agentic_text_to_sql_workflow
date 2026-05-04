@@ -13,7 +13,8 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./seed_data.sql:/docker-entrypoint-initdb.d/02_seed_data.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U admin -d textsql_db"]
       interval: 10s
@@ -41,9 +42,10 @@ services:
       DB_POOL_SIZE: 5
       DB_MAX_OVERFLOW: 10
       DB_QUERY_TIMEOUT: 30
-      # OpenAI — override with your real key via .env or environment
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-sk-placeholder}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
+      # Gemini (OpenAI-compatible) — set OPENAI_API_KEY to your Gemini key
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-your_gemini_api_key_here}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai/}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gemini-2.0-flash}
       # Query safety
       DEFAULT_QUERY_LIMIT: 100
       MAX_QUERY_LIMIT: 1000

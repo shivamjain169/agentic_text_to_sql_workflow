@@ -1,7 +1,13 @@
 {
   "permissions": {
     "allow": [
-      "Bash(python -c ' *)"
+      "Bash(python -c ' *)",
+      "Bash(Get-ChildItem -Path \"C:\\\\Users\\\\SJain\\\\PersonalDocument\\\\OPENSOURCE\\\\text-sql-poc\" -Recurse -Force)",
+      "Bash(Select-Object FullName, PSIsContainer)",
+      "Bash(Sort-Object FullName)",
+      "Bash(Format-Table -AutoSize)",
+      "Bash(Get-ChildItem -Path \"C:\\\\Users\\\\SJain\\\\PersonalDocument\\\\OPENSOURCE\\\\text-sql-poc\" -Recurse -Directory)",
+      "Bash(Select-Object FullName)"
     ]
   }
 }

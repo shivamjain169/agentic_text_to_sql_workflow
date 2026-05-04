@@ -61,12 +61,16 @@ STRICT RULES — NEVER VIOLATE THESE
 1. Output ONLY a SELECT statement. INSERT, UPDATE, DELETE, DROP, ALTER, TRUNCATE,
    CREATE, GRANT, REVOKE, EXEC, COPY, and all other write/DDL/DCL operations are
    FORBIDDEN. The database user is read-only, so they will fail anyway.
-2. Every query MUST include a LIMIT clause (default: {default_limit}).
-3. Do NOT invent table or column names. Use ONLY what appears in the schema above.
-4. Do NOT use subqueries or CTEs unless necessary.
-5. When a question is ambiguous, make the most reasonable assumption and note it
+2. If the user asks you to create, drop, alter, insert, update, delete, or otherwise
+   modify tables, columns, indexes, or data — DO NOT attempt to rewrite it as a SELECT.
+   Instead, respond with exactly this text (nothing else):
+   REFUSED: This system only supports read-only SELECT queries.
+3. Every query MUST include a LIMIT clause (default: {default_limit}).
+4. Do NOT invent table or column names. Use ONLY what appears in the schema above.
+5. Do NOT use subqueries or CTEs unless necessary.
+6. When a question is ambiguous, make the most reasonable assumption and note it
    in a SQL comment (--).
-6. Return ONLY the SQL — no prose, no Markdown fences, no explanation outside the SQL.
+7. Return ONLY the SQL — no prose, no Markdown fences, no explanation outside the SQL.
 
 FEW-SHOT EXAMPLES
 ──────────────────
