@@ -7,7 +7,11 @@
       "Bash(Sort-Object FullName)",
       "Bash(Format-Table -AutoSize)",
       "Bash(Get-ChildItem -Path \"C:\\\\Users\\\\SJain\\\\PersonalDocument\\\\OPENSOURCE\\\\text-sql-poc\" -Recurse -Directory)",
-      "Bash(Select-Object FullName)"
+      "Bash(Select-Object FullName)",
+      "Bash(PGPASSWORD=ddmspostgres123 psql *)",
+      "Bash(python *)",
+      "PowerShell(python -c \"import psycopg2; print\\('psycopg2 ok'\\)\" 2>&1)",
+      "PowerShell(python -c \"import psycopg2; conn = psycopg2.connect\\(host='10.1.36.127', port=5432, dbname='ddms_dev', user='postgres', password='ddmspostgres123', connect_timeout=10\\); print\\('OK:', conn.server_version\\); conn.close\\(\\)\" 2>&1)"
     ]
   }
 }

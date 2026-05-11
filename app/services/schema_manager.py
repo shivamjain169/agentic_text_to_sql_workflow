@@ -4,15 +4,15 @@ for inclusion in LLM prompts.
 
 Design notes
 ────────────
-* All schema data is read from PostgreSQL's information_schema, so no manual
-  definition is required.
-* The schema is cached with a configurable TTL to avoid hammering the DB on
-  every request.
-* `get_relevant_tables` implements a two-pass relevance heuristic:
-    1. Keyword overlap between the user query and table/column names.
-    2. Fall back to all tables if nothing matched.
-* The formatted schema is intentionally concise — large schemas are trimmed to
-  avoid LLM context-window exhaustion.
+* Uses pg_catalog instead of information_schema — 10-100× faster on large DBs.
+* Covers domain, usr, ref, and public schemas; excludes partition tables,
+  archive tables, and test tables automatically.
+* Schema keys are fully qualified: "domain.claim", "usr.User", etc., so the
+  LLM always generates schema-prefixed SQL (required for non-public schemas).
+* get_relevant_tables implements a two-pass heuristic:
+    1. Keyword overlap between the user query and table/column names,
+       with camelCase and snake_case splitting for both sides.
+    2. Fall back to a capped set of core tables (never dumps all 500+ tables).
 """
 from __future__ import annotations
 
@@ -32,34 +32,77 @@ from app.utils.cache import get_schema_cache
 
 logger = get_logger(__name__)
 
-# information_schema query — fetches columns + PK/FK constraint type
+# pg_catalog-based query — avoids slow information_schema views.
+# Covers domain / usr / ref / public; strips partition/archive/test tables.
 _SCHEMA_QUERY = """
 SELECT
-    c.table_name,
-    c.column_name,
-    c.data_type,
-    c.is_nullable,
-    c.column_default,
-    c.ordinal_position,
-    tc.constraint_type
-FROM information_schema.columns c
-JOIN information_schema.tables t
-    ON c.table_schema = t.table_schema AND c.table_name = t.table_name
-LEFT JOIN information_schema.key_column_usage kcu
-    ON  c.table_schema  = kcu.table_schema
-    AND c.table_name    = kcu.table_name
-    AND c.column_name   = kcu.column_name
-LEFT JOIN information_schema.table_constraints tc
-    ON  kcu.constraint_name  = tc.constraint_name
-    AND kcu.table_schema     = tc.table_schema
-    AND tc.constraint_type   IN ('PRIMARY KEY', 'FOREIGN KEY')
-WHERE
-    c.table_schema = 'public'
-    AND t.table_type = 'BASE TABLE'
-ORDER BY c.table_name, c.ordinal_position
+    n.nspname                                           AS table_schema,
+    c.relname                                           AS table_name,
+    a.attname                                           AS column_name,
+    a.attnum                                            AS ordinal_position,
+    format_type(a.atttypid, a.atttypmod)                AS data_type,
+    CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END     AS is_nullable,
+    pg_get_expr(d.adbin, d.adrelid)                     AS column_default,
+    CASE
+        WHEN pk.contype = 'p' THEN 'PRIMARY KEY'
+        WHEN fk.contype = 'f' THEN 'FOREIGN KEY'
+    END                                                 AS constraint_type
+FROM pg_attribute a
+JOIN pg_class     c   ON c.oid = a.attrelid
+JOIN pg_namespace n   ON n.oid = c.relnamespace
+LEFT JOIN pg_attrdef    d   ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+LEFT JOIN pg_constraint pk  ON pk.conrelid = c.oid AND pk.contype = 'p'
+                            AND a.attnum = ANY(pk.conkey)
+LEFT JOIN pg_constraint fk  ON fk.conrelid = c.oid AND fk.contype = 'f'
+                            AND a.attnum = ANY(fk.conkey)
+WHERE a.attnum > 0
+  AND NOT a.attisdropped
+  AND c.relkind = 'r'
+  AND n.nspname IN ('domain', 'usr', 'ref', 'public')
+  AND c.relname NOT SIMILAR TO '%_20[0-9]{6}'
+  AND c.relname NOT LIKE '%_default'
+  AND c.relname NOT LIKE 'archive_%'
+  AND c.relname NOT LIKE '%TEST'
+  AND c.relname NOT LIKE 'test_%'
+  AND c.relname NOT IN ('my_new_table', 'test_table', 'result',
+                        'schema_migrations', 'claim_complete')
+ORDER BY n.nspname, c.relname, a.attnum
 """
 
+# Fallback tables shown when no keyword match is found.
+# Ordered by business importance — most queries touch these tables.
+_CORE_TABLES: List[str] = [
+    "domain.claim", "domain.file", "domain.document", "domain.page",
+    "domain.users", "domain.batchAudit", "domain.batchFile",
+    "domain.caseNote", "domain.caseTracking", "domain.audit",
+    "domain.audit_log", "domain.event_logs", "domain.dssClaimDecision",
+    "domain.failedReason", "domain.notification", "domain.extraction_tracking",
+    "usr.User", "usr.UserRole", "usr.UserGroup", "ref.Client",
+]
+
+_MAX_RELEVANT_TABLES = 12  # keep prompt tokens manageable on free-tier LLMs
+_MAX_COLS_PER_TABLE  = 15  # trim very wide tables to avoid token bloat
+
 SchemaDict = Dict[str, Dict[str, Any]]
+
+
+def _split_identifier(name: str) -> set:
+    """
+    Split a snake_case or camelCase identifier into lowercase tokens.
+    Examples:
+      'caseTracking'   → {'case', 'tracking', 'casetracking'}
+      'claimProcessStatus' → {'claim', 'process', 'status', 'claimprocessstatus'}
+      'file_split_tracking' → {'file', 'split', 'tracking', 'file_split_tracking'}
+    """
+    tokens: set = {name.lower()}
+    # Split snake_case first
+    parts = name.split("_")
+    for part in parts:
+        tokens.add(part.lower())
+        # Then split camelCase within each part
+        sub = re.sub(r"([a-z])([A-Z])", r"\1 \2", part).lower().split()
+        tokens.update(sub)
+    return tokens
 
 
 class SchemaManager:
@@ -83,7 +126,6 @@ class SchemaManager:
             return cached
 
         async with self._lock:
-            # Re-check inside lock (another coroutine may have populated it)
             cached = await self._cache.get(cache_key)
             if cached is not None:
                 return cached
@@ -102,6 +144,11 @@ class SchemaManager:
     def get_schema_version(self, schema: SchemaDict) -> str:
         return self._compute_version(schema)
 
+    @staticmethod
+    def _quote_if_mixed(name: str) -> str:
+        """Return name double-quoted if it contains uppercase letters."""
+        return f'"{name}"' if name != name.lower() else name
+
     def format_for_prompt(
         self,
         schema: SchemaDict,
@@ -110,22 +157,39 @@ class SchemaManager:
         """
         Render schema as a compact, LLM-friendly text block.
 
+        - Table refs use schema-prefix + quoting where needed:
+            domain.claim         (all lowercase — no quotes needed)
+            domain."caseNote"    (mixed case — must be quoted in SQL)
+        - Column names with uppercase are shown pre-quoted so the LLM
+          copies the quoting style directly.
+        - Wide tables are trimmed to _MAX_COLS_PER_TABLE to save tokens;
+          a trailing comment notes how many columns were omitted.
+
         Example output:
-            Table: orders
-              - id: integer [PK] NOT NULL
-              - customer_id: integer [FK]
-              - total_amount: numeric
-              - created_at: timestamp without time zone NOT NULL
+            Table: domain."caseNote"
+              - "noteId": integer [PK] NOT NULL
+              - "claimId": integer [FK]
+              - note: text
         """
         lines: List[str] = []
         tables_to_show = relevant_tables if relevant_tables else list(schema.keys())
 
-        for table_name in tables_to_show:
-            if table_name not in schema:
+        for table_key in tables_to_show:
+            if table_key not in schema:
                 continue
-            lines.append(f"Table: {table_name}")
-            for col in schema[table_name]["columns"]:
-                parts = [f"  - {col['name']}: {col['type']}"]
+
+            # Build the correctly-quoted table reference for the prompt
+            schema_part, table_part = table_key.split(".", 1)
+            quoted_table = f"{schema_part}.{self._quote_if_mixed(table_part)}"
+            lines.append(f"Table: {quoted_table}")
+
+            cols = schema[table_key]["columns"]
+            trimmed = len(cols) > _MAX_COLS_PER_TABLE
+            visible_cols = cols[:_MAX_COLS_PER_TABLE]
+
+            for col in visible_cols:
+                col_name = self._quote_if_mixed(col["name"])
+                parts = [f"  - {col_name}: {col['type']}"]
                 if col.get("constraint") == "PRIMARY KEY":
                     parts.append("[PK]")
                 elif col.get("constraint") == "FOREIGN KEY":
@@ -133,7 +197,10 @@ class SchemaManager:
                 if not col.get("nullable", True):
                     parts.append("NOT NULL")
                 lines.append(" ".join(parts))
-            lines.append("")  # blank line between tables
+
+            if trimmed:
+                lines.append(f"  -- ... +{len(cols) - _MAX_COLS_PER_TABLE} more columns")
+            lines.append("")
 
         return "\n".join(lines).strip()
 
@@ -141,39 +208,53 @@ class SchemaManager:
         self, schema: SchemaDict, user_query: str
     ) -> List[str]:
         """
-        Heuristic: return tables whose names or column names appear in the
-        user query.  Falls back to the full table list if no match is found.
+        Return schema-qualified table keys relevant to the user query.
+
+        Strategy:
+          1. Tokenise the query (lowercase words, strip stop words).
+          2. Score each table: +3 per matching table-name token,
+             +1 per matching column-name token.
+             Both table/column names are split on snake_case AND camelCase.
+          3. If nothing scores above 0, fall back to _CORE_TABLES
+             (capped at _MAX_RELEVANT_TABLES).
         """
-        query_tokens = set(
-            re.split(r"\W+", user_query.lower())
-        )
-        # Remove stop words
-        query_tokens -= {"the", "a", "an", "of", "in", "for", "and", "or",
-                         "to", "is", "are", "was", "were", "how", "many",
-                         "what", "which", "show", "me", "list", "give"}
+        stop_words = {
+            "the", "a", "an", "of", "in", "for", "and", "or", "to", "is",
+            "are", "was", "were", "how", "many", "what", "which", "show",
+            "me", "list", "give", "all", "get", "with", "from", "by",
+            "where", "have", "has", "been", "their", "its", "per", "each",
+        }
+        query_tokens = {
+            t for t in re.split(r"\W+", user_query.lower())
+            if t and t not in stop_words and len(t) > 1
+        }
 
         scored: Dict[str, int] = {}
-        for table_name, table_info in schema.items():
+        for table_key, table_info in schema.items():
+            # table_key is e.g. "domain.caseTracking"
+            table_name = table_key.split(".")[-1]
             score = 0
-            # Direct table name match (singular/plural)
-            table_tokens = set(re.split(r"_", table_name.lower())) | {table_name.lower()}
+
+            table_tokens = _split_identifier(table_name)
             score += len(table_tokens & query_tokens) * 3
 
-            # Column name match
             for col in table_info["columns"]:
-                col_tokens = set(re.split(r"_", col["name"].lower())) | {col["name"].lower()}
+                col_tokens = _split_identifier(col["name"])
                 score += len(col_tokens & query_tokens)
 
             if score > 0:
-                scored[table_name] = score
+                scored[table_key] = score
 
         if scored:
-            # Return tables sorted by relevance score descending
-            return sorted(scored, key=lambda t: scored[t], reverse=True)
+            ranked = sorted(scored, key=lambda t: scored[t], reverse=True)
+            return ranked[:_MAX_RELEVANT_TABLES]
 
-        # Nothing matched — return all tables so the LLM can figure it out
-        logger.debug("No tables matched query tokens; using full schema")
-        return list(schema.keys())
+        # Nothing matched — use core tables rather than dumping all 500+
+        logger.debug("No tables matched query tokens; using core table fallback")
+        core = [t for t in _CORE_TABLES if t in schema]
+        # Supplement with schema tables up to the cap
+        remaining = [t for t in schema if t not in core]
+        return (core + remaining)[:_MAX_RELEVANT_TABLES]
 
     # ── Private helpers ───────────────────────────────────────────────────────
 
@@ -188,12 +269,12 @@ class SchemaManager:
 
         schema: SchemaDict = {}
         for row in rows:
-            tname = row.table_name
-            if self._allowed_tables and tname not in self._allowed_tables:
+            table_key = f"{row.table_schema}.{row.table_name}"
+            if self._allowed_tables and row.table_name not in self._allowed_tables:
                 continue
-            if tname not in schema:
-                schema[tname] = {"columns": []}
-            schema[tname]["columns"].append(
+            if table_key not in schema:
+                schema[table_key] = {"columns": [], "table_name": row.table_name, "schema": row.table_schema}
+            schema[table_key]["columns"].append(
                 {
                     "name": row.column_name,
                     "type": row.data_type,

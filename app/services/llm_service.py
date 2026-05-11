@@ -133,6 +133,28 @@ class OpenAILLMService(BaseLLMService):
         logger.debug("Raw LLM response received", length=len(raw))
         return _extract_sql(raw)
 
+    async def _chat_once(
+        self,
+        messages: List[dict],
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> str:
+        """Single-attempt chat call — no tenacity retry. Use for best-effort calls
+        that already have a safe fallback, so retrying a 429 would just waste more
+        tokens from the same per-minute bucket."""
+        try:
+            resp = await self._client.chat.completions.create(
+                model=self._model,
+                messages=messages,
+                temperature=temperature if temperature is not None else self._temperature,
+                max_tokens=max_tokens if max_tokens is not None else self._max_tokens,
+            )
+            return resp.choices[0].message.content or ""
+        except (APIConnectionError, APIStatusError, RateLimitError) as exc:
+            raise LLMError(f"LLM API error: {exc}") from exc
+        except Exception as exc:
+            raise LLMError(f"Unexpected LLM error: {exc}") from exc
+
     async def generate_explanation(
         self,
         user_query: str,
@@ -147,7 +169,11 @@ class OpenAILLMService(BaseLLMService):
             "Do not mention SQL or technical details. Be factual and specific."
         )
         try:
-            return await self._chat(
+            # Use _chat_once (no retry) with a small token cap.
+            # Explanation already has a safe fallback, and retrying a 429 burns
+            # more tokens from the same TPM bucket. 300 tokens is plenty for a
+            # plain-English summary.
+            return await self._chat_once(
                 [
                     {
                         "role": "system",
@@ -159,6 +185,7 @@ class OpenAILLMService(BaseLLMService):
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.3,
+                max_tokens=300,
             )
         except Exception as exc:
             logger.warning("Explanation generation failed", error=str(exc))

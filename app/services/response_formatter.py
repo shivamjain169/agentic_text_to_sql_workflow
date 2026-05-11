@@ -18,8 +18,8 @@ from app.services.llm_service import BaseLLMService
 
 logger = get_logger(__name__)
 
-_MAX_PREVIEW_ROWS = 10
-_MAX_PREVIEW_CHARS = 2000
+_MAX_PREVIEW_ROWS = 3
+_MAX_PREVIEW_CHARS = 600
 
 
 def _build_results_preview(data: List[Dict[str, Any]]) -> str:

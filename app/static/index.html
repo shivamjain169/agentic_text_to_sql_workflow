@@ -664,14 +664,14 @@
 
       <div class="sidebar-foot">
         <div class="suggest-label">Try asking</div>
-        <button class="suggest-btn" onclick="fill(this)">Top 5 products by total revenue</button>
-        <button class="suggest-btn" onclick="fill(this)">Monthly order revenue for last 6 months</button>
-        <button class="suggest-btn" onclick="fill(this)">Customers who spent more than $500</button>
-        <button class="suggest-btn" onclick="fill(this)">Products with average rating above 4</button>
-        <button class="suggest-btn" onclick="fill(this)">Orders placed in the last 30 days</button>
-        <button class="suggest-btn" onclick="fill(this)">How many orders are in each status?</button>
-        <button class="suggest-btn" onclick="fill(this)">Most active customers by order count</button>
-        <button class="suggest-btn" onclick="fill(this)">Which category has the highest avg price?</button>
+        <button class="suggest-btn" onclick="fill(this)">How many claims exist per status?</button>
+        <button class="suggest-btn" onclick="fill(this)">Show claims added in the last 30 days</button>
+        <button class="suggest-btn" onclick="fill(this)">Which claims have no files uploaded?</button>
+        <button class="suggest-btn" onclick="fill(this)">Show all active users with their roles</button>
+        <button class="suggest-btn" onclick="fill(this)">How many files were processed vs unprocessed?</button>
+        <button class="suggest-btn" onclick="fill(this)">Show recent case notes from this month</button>
+        <button class="suggest-btn" onclick="fill(this)">Which clients are currently active?</button>
+        <button class="suggest-btn" onclick="fill(this)">Show claims that failed with their reasons</button>
       </div>
     </aside>
 
@@ -686,10 +686,10 @@
             runs it on your database, and explains the results.
           </div>
           <div class="empty-chips">
-            <span class="empty-chip" onclick="fill(this)">Show top-selling products</span>
-            <span class="empty-chip" onclick="fill(this)">Revenue breakdown by category</span>
-            <span class="empty-chip" onclick="fill(this)">Recent orders with customer names</span>
-            <span class="empty-chip" onclick="fill(this)">Lowest-rated products</span>
+            <span class="empty-chip" onclick="fill(this)">Total claims by status</span>
+            <span class="empty-chip" onclick="fill(this)">Recent failed extractions</span>
+            <span class="empty-chip" onclick="fill(this)">Active users per client</span>
+            <span class="empty-chip" onclick="fill(this)">Files pending OCR processing</span>
           </div>
         </div>
       </div>
@@ -1123,10 +1123,10 @@ function newChat() {
         runs it on your database, and explains the results.
       </div>
       <div class="empty-chips">
-        <span class="empty-chip" onclick="fill(this)">Show top-selling products</span>
-        <span class="empty-chip" onclick="fill(this)">Revenue breakdown by category</span>
-        <span class="empty-chip" onclick="fill(this)">Recent orders with customer names</span>
-        <span class="empty-chip" onclick="fill(this)">Lowest-rated products</span>
+        <span class="empty-chip" onclick="fill(this)">Total claims by status</span>
+        <span class="empty-chip" onclick="fill(this)">Recent failed extractions</span>
+        <span class="empty-chip" onclick="fill(this)">Active users per client</span>
+        <span class="empty-chip" onclick="fill(this)">Files pending OCR processing</span>
       </div>
     </div>`;
   document.getElementById('qinput').focus();
